@@ -7,6 +7,9 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Find Vulkan
 find_package(Vulkan REQUIRED)
 
+# Find spdlog
+find_package(spdlog CONFIG REQUIRED)
+
 # Setting paths
 set(GLFW_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/external/glfw-3.4.bin.WIN64")
 set(GLM_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/external/glm")
@@ -22,11 +25,25 @@ set_target_properties(glfw PROPERTIES
 # Add GLM manually
 include_directories(${GLM_ROOT}) # GLM headers on root path
 
+# Add include directories for the project headers
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/include)
+
 # Source files
-add_executable(app src/main.cpp)
+add_executable(app 
+	src/main.cpp
+	src/Window.cpp
+	src/VulkanContext.cpp
+	src/Application.cpp
+)
+
+
+# Define platform-specific macros
+target_compile_definitions(app PRIVATE VK_USE_PLATFORM_WIN32_KHR)
 
 # Link libraries
-target_link_libraries(app Vulkan::Vulkan glfw)
+target_link_libraries(app PRIVATE Vulkan::Vulkan)
+target_link_libraries(app PRIVATE glfw)
+target_link_libraries(app PRIVATE spdlog::spdlog)
 
 # Copy DLLs to output directory
 get_target_property(APP_OUTPUT_DIR app RUNTIME_OUTPUT_DIRECTORY)

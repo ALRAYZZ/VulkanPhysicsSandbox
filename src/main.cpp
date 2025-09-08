@@ -1,35 +1,24 @@
-#include <GLFW/glfw3.h>
-#include <iostream>
+#include "Application.h"
+#include <spdlog/spdlog.h>
+#include <spdlog/sinks/stdout_color_sinks.h>
 
 int main()
 {
-	if (!glfwInit())
+	auto console_logger = spdlog::stdout_color_mt("VulkanPhysicsSandbox");
+	spdlog::set_level(spdlog::level::debug); 
+
+	console_logger->info("=== Starting Vulkan Physics Sandbox Application ===");
+
+	try
 	{
-		std::cerr << "Failed to inititalzie GLFW\n";
-		return -1;
+		Application app;
+		app.run();
+	}
+	catch (const std::exception& e)
+	{
+		spdlog::critical("Application encountered a critical error: {}", e.what());
+		return EXIT_FAILURE;
 	}
 
-	// No OpenGL context
-	glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-
-	// Create window
-	GLFWwindow* window = glfwCreateWindow(800, 600, "Vulkan Physics Sandbox", nullptr, nullptr);
-	if (!window)
-	{
-		std::cerr << "Failed to create GLFW window\n";
-		glfwTerminate();
-		return -1;
-	}
-
-	// Main loop: Keep window open until user closes it
-	while (!glfwWindowShouldClose(window))
-	{
-		glfwPollEvents();
-	}
-
-
-	// Cleanup
-	glfwDestroyWindow(window);
-	glfwTerminate();
-	return 0;
+	return EXIT_SUCCESS;
 }
