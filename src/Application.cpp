@@ -17,5 +17,7 @@ void Application::run()
 	while (!window->shouldClose())
 	{
 		window->pollEvents();
+		vulkanContext->drawFrame();
 	}
+	vkDeviceWaitIdle(vulkanContext->getDevice()); // Ensure all operations are finished before exiting
 }
