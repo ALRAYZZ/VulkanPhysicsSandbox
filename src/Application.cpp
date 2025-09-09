@@ -17,7 +17,8 @@ void Application::run()
 	while (!window->shouldClose())
 	{
 		window->pollEvents();
-		vulkanContext->drawFrame();
+		glm::mat4 mvp = glm::mat4(1.0f); // Identity matrix for now
+		vulkanContext->drawFrame(mvp);
 	}
 	vkDeviceWaitIdle(vulkanContext->getDevice()); // Ensure all operations are finished before exiting
 }

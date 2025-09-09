@@ -5,11 +5,15 @@
 #include <iostream>
 #include <stdexcept>
 #include <algorithm>
+#include <fstream>
+#include "Cube.h"
 
 VulkanContext::VulkanContext(GLFWwindow* window) : instance(VK_NULL_HANDLE), surface(VK_NULL_HANDLE), physicalDevice(VK_NULL_HANDLE),
 	graphicsQueueFamily(-1), presentQueueFamily(-1), device(VK_NULL_HANDLE), graphicsQueue(VK_NULL_HANDLE), presentQueue(VK_NULL_HANDLE),
-	swapChain(VK_NULL_HANDLE), swapChainImageFormat(VK_FORMAT_UNDEFINED), swapChainExtent{}, renderPass(VK_NULL_HANDLE), commandPool(VK_NULL_HANDLE),
-	imageAvailableSemaphore(VK_NULL_HANDLE), renderFinishedSemaphore(VK_NULL_HANDLE), inFlightFence(VK_NULL_HANDLE)
+	swapChain(VK_NULL_HANDLE), swapChainImageFormat(VK_FORMAT_UNDEFINED), swapChainExtent{}, renderPass(VK_NULL_HANDLE), pipelineLayout(VK_NULL_HANDLE),
+	graphicsPipeline(VK_NULL_HANDLE), commandPool(VK_NULL_HANDLE), imageAvailableSemaphore(VK_NULL_HANDLE), renderFinishedSemaphore(VK_NULL_HANDLE),
+	inFlightFence(VK_NULL_HANDLE), uniformBuffer(VK_NULL_HANDLE), uniformBufferMemory(VK_NULL_HANDLE), descriptorSetLayout(VK_NULL_HANDLE),
+	descriptorPool(VK_NULL_HANDLE), descriptorSet(VK_NULL_HANDLE)
 {
 	logger = spdlog::get("VulkanContext");
 	if (!logger)
@@ -28,10 +32,19 @@ VulkanContext::VulkanContext(GLFWwindow* window) : instance(VK_NULL_HANDLE), sur
 		createSwapChain(window);
 		createImageViews();
 		createRenderPass();
+		createDescriptorSetLayout();
+		createGraphicsPipeline();
 		createFramebuffers();
+		createUniformBuffers();
+		createDescriptorPool();
+		createDescriptorSets();
 		createCommandPool();
 		createCommandBuffers();
 		createSyncObjects();
+		
+		// Create cube after Vulkan context is set up
+		cube = std::make_unique<Cube>(device, physicalDevice, graphicsQueueFamily);
+		logger->info("Cube created successfully");
 	}
 	catch (const std::exception& e)
 	{
@@ -44,26 +57,91 @@ VulkanContext::~VulkanContext()
 {
 	logger->info("Destroying Vulkan context");
 
-	vkDestroySemaphore(device, imageAvailableSemaphore, nullptr);
-	vkDestroySemaphore(device, renderFinishedSemaphore, nullptr);
-	vkDestroyFence(device, inFlightFence, nullptr);
-	vkDestroyCommandPool(device, commandPool, nullptr);
-	for (auto frameBuffer : swapChainFrameBuffers)
-	{
-		vkDestroyFramebuffer(device, frameBuffer, nullptr);
+	// Wait for all operations to complete before cleanup
+	if (device != VK_NULL_HANDLE) {
+		vkDeviceWaitIdle(device);
+		logger->debug("Device wait idle completed");
 	}
-	vkDestroyRenderPass(device, renderPass, nullptr);
-	for (auto imageView : swapChainImageViews)
-	{
-		vkDestroyImageView(device, imageView, nullptr);
-	}
-	vkDestroySwapchainKHR(device, swapChain, nullptr);
-	vkDestroyDevice(device, nullptr);
 
-	if (instance)
-	{
-		if (surface)
-		{
+	// Destroy cube first while device is still valid
+	if (cube) {
+		cube.reset();
+		logger->debug("Cube destroyed");
+	}
+	
+	// Clean up synchronization objects
+	if (device != VK_NULL_HANDLE) {
+		if (imageAvailableSemaphore != VK_NULL_HANDLE) {
+			vkDestroySemaphore(device, imageAvailableSemaphore, nullptr);
+		}
+		if (renderFinishedSemaphore != VK_NULL_HANDLE) {
+			vkDestroySemaphore(device, renderFinishedSemaphore, nullptr);
+		}
+		if (inFlightFence != VK_NULL_HANDLE) {
+			vkDestroyFence(device, inFlightFence, nullptr);
+		}
+		
+		// Clean up command pool (this also frees command buffers)
+		if (commandPool != VK_NULL_HANDLE) {
+			vkDestroyCommandPool(device, commandPool, nullptr);
+		}
+		
+		// Clean up descriptor resources
+		if (descriptorPool != VK_NULL_HANDLE) {
+			vkDestroyDescriptorPool(device, descriptorPool, nullptr);
+		}
+		if (descriptorSetLayout != VK_NULL_HANDLE) {
+			vkDestroyDescriptorSetLayout(device, descriptorSetLayout, nullptr);
+		}
+		
+		// Clean up uniform buffer
+		if (uniformBuffer != VK_NULL_HANDLE) {
+			vkDestroyBuffer(device, uniformBuffer, nullptr);
+		}
+		if (uniformBufferMemory != VK_NULL_HANDLE) {
+			vkFreeMemory(device, uniformBufferMemory, nullptr);
+		}
+		
+		// Clean up framebuffers
+		for (auto frameBuffer : swapChainFrameBuffers) {
+			if (frameBuffer != VK_NULL_HANDLE) {
+				vkDestroyFramebuffer(device, frameBuffer, nullptr);
+			}
+		}
+		
+		// Clean up pipeline
+		if (graphicsPipeline != VK_NULL_HANDLE) {
+			vkDestroyPipeline(device, graphicsPipeline, nullptr);
+		}
+		if (pipelineLayout != VK_NULL_HANDLE) {
+			vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
+		}
+		
+		// Clean up render pass
+		if (renderPass != VK_NULL_HANDLE) {
+			vkDestroyRenderPass(device, renderPass, nullptr);
+		}
+		
+		// Clean up image views
+		for (auto imageView : swapChainImageViews) {
+			if (imageView != VK_NULL_HANDLE) {
+				vkDestroyImageView(device, imageView, nullptr);
+			}
+		}
+		
+		// Clean up swap chain
+		if (swapChain != VK_NULL_HANDLE) {
+			vkDestroySwapchainKHR(device, swapChain, nullptr);
+		}
+		
+		// Finally destroy the device
+		vkDestroyDevice(device, nullptr);
+		logger->debug("Vulkan device destroyed");
+	}
+
+	// Clean up instance-level resources
+	if (instance != VK_NULL_HANDLE) {
+		if (surface != VK_NULL_HANDLE) {
 			vkDestroySurfaceKHR(instance, surface, nullptr);
 			logger->debug("Vulkan surface destroyed");
 		}
@@ -110,6 +188,7 @@ void VulkanContext::createSurface(GLFWwindow* window)
 		logger->error("Failed to create window surface");
 		throw std::runtime_error("Failed to create window surface");
 	}
+	logger->debug("Window surface created");
 }
 // Picks the best GPU on the system that supports the required features
 void VulkanContext::selectPhysicalDevice()
@@ -333,6 +412,7 @@ void VulkanContext::createImageViews()
 			throw std::runtime_error("Image view creation failed");
 		}
 	}
+	logger->debug("Image views created");
 }
 // Defines the structure of our redering operations (attachments, subpasses, dependencies)
 void VulkanContext::createRenderPass()
@@ -380,6 +460,180 @@ void VulkanContext::createRenderPass()
 	}
 	logger->info("Render pass created");
 }
+
+void VulkanContext::createDescriptorSetLayout()
+{
+	VkDescriptorSetLayoutBinding uboLayoutBinding = {};
+	uboLayoutBinding.binding = 0;
+	uboLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	uboLayoutBinding.descriptorCount = 1;
+	uboLayoutBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+	uboLayoutBinding.pImmutableSamplers = nullptr;
+
+	VkDescriptorSetLayoutCreateInfo layoutInfo = {};
+	layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+	layoutInfo.bindingCount = 1;
+	layoutInfo.pBindings = &uboLayoutBinding;
+	if (vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &descriptorSetLayout) != VK_SUCCESS)
+	{
+		logger->error("Failed to create descriptor set layout");
+		throw std::runtime_error("Descriptor set layout creation failed");
+	}
+	logger->debug("Descriptor set layout created");
+}
+
+void VulkanContext::createGraphicsPipeline() {
+	auto readFile = [this](const std::string& filename) {
+		std::ifstream file(filename, std::ios::ate | std::ios::binary);
+		if (!file.is_open()) {
+			logger->error("Failed to open shader file: {}", filename);
+			throw std::runtime_error("Failed to open shader file: " + filename);
+		}
+		size_t fileSize = (size_t)file.tellg();
+		std::vector<char> buffer(fileSize);
+		file.seekg(0);
+		file.read(buffer.data(), fileSize);
+		file.close();
+		return buffer;
+		};
+
+	auto vertShaderCode = readFile("shaders/basic.vert.spv");
+	auto fragShaderCode = readFile("shaders/basic.frag.spv");
+
+	VkShaderModule vertShaderModule, fragShaderModule;
+	VkShaderModuleCreateInfo createInfo = {};
+	createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+
+	createInfo.codeSize = vertShaderCode.size();
+	createInfo.pCode = reinterpret_cast<const uint32_t*>(vertShaderCode.data());
+	if (vkCreateShaderModule(device, &createInfo, nullptr, &vertShaderModule) != VK_SUCCESS) {
+		throw std::runtime_error("Vertex shader module creation failed");
+	}
+
+	createInfo.codeSize = fragShaderCode.size();
+	createInfo.pCode = reinterpret_cast<const uint32_t*>(fragShaderCode.data());
+	if (vkCreateShaderModule(device, &createInfo, nullptr, &fragShaderModule) != VK_SUCCESS) {
+		throw std::runtime_error("Fragment shader module creation failed");
+	}
+
+	VkPipelineShaderStageCreateInfo vertShaderStageInfo = {};
+	vertShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	vertShaderStageInfo.stage = VK_SHADER_STAGE_VERTEX_BIT;
+	vertShaderStageInfo.module = vertShaderModule;
+	vertShaderStageInfo.pName = "main";
+
+	VkPipelineShaderStageCreateInfo fragShaderStageInfo = {};
+	fragShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	fragShaderStageInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+	fragShaderStageInfo.module = fragShaderModule;
+	fragShaderStageInfo.pName = "main";
+
+	VkPipelineShaderStageCreateInfo shaderStages[] = { vertShaderStageInfo, fragShaderStageInfo };
+
+	VkVertexInputBindingDescription bindingDescription = {};
+	bindingDescription.binding = 0;
+	bindingDescription.stride = sizeof(Vertex);
+	bindingDescription.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+	VkVertexInputAttributeDescription attributeDescriptions[2] = {};
+	attributeDescriptions[0].binding = 0;
+	attributeDescriptions[0].location = 0;
+	attributeDescriptions[0].format = VK_FORMAT_R32G32B32_SFLOAT;
+	attributeDescriptions[0].offset = offsetof(Vertex, pos);
+	attributeDescriptions[1].binding = 0;
+	attributeDescriptions[1].location = 1;
+	attributeDescriptions[1].format = VK_FORMAT_R32G32B32_SFLOAT;
+	attributeDescriptions[1].offset = offsetof(Vertex, color);
+
+	VkPipelineVertexInputStateCreateInfo vertexInputInfo = {};
+	vertexInputInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+	vertexInputInfo.vertexBindingDescriptionCount = 1;
+	vertexInputInfo.pVertexBindingDescriptions = &bindingDescription;
+	vertexInputInfo.vertexAttributeDescriptionCount = 2;
+	vertexInputInfo.pVertexAttributeDescriptions = attributeDescriptions;
+
+	VkPipelineInputAssemblyStateCreateInfo inputAssembly = {};
+	inputAssembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+	inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+	inputAssembly.primitiveRestartEnable = VK_FALSE;
+
+	VkViewport viewport = {};
+	viewport.x = 0.0f;
+	viewport.y = 0.0f;
+	viewport.width = (float)swapChainExtent.width;
+	viewport.height = (float)swapChainExtent.height;
+	viewport.minDepth = 0.0f;
+	viewport.maxDepth = 1.0f;
+
+	VkRect2D scissor = {};
+	scissor.offset = { 0, 0 };
+	scissor.extent = swapChainExtent;
+
+	VkPipelineViewportStateCreateInfo viewportState = {};
+	viewportState.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+	viewportState.viewportCount = 1;
+	viewportState.pViewports = &viewport;
+	viewportState.scissorCount = 1;
+	viewportState.pScissors = &scissor;
+
+	VkPipelineRasterizationStateCreateInfo rasterizer = {};
+	rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+	rasterizer.depthClampEnable = VK_FALSE;
+	rasterizer.rasterizerDiscardEnable = VK_FALSE;
+	rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
+	rasterizer.lineWidth = 1.0f;
+	rasterizer.cullMode = VK_CULL_MODE_BACK_BIT;
+	rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+	rasterizer.depthBiasEnable = VK_FALSE;
+
+	VkPipelineMultisampleStateCreateInfo multisampling = {};
+	multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+	multisampling.sampleShadingEnable = VK_FALSE;
+	multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+	VkPipelineColorBlendAttachmentState colorBlendAttachment = {};
+	colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+	colorBlendAttachment.blendEnable = VK_FALSE;
+
+	VkPipelineColorBlendStateCreateInfo colorBlending = {};
+	colorBlending.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+	colorBlending.logicOpEnable = VK_FALSE;
+	colorBlending.attachmentCount = 1;
+	colorBlending.pAttachments = &colorBlendAttachment;
+
+	VkPipelineLayoutCreateInfo pipelineLayoutInfo = {};
+	pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+	pipelineLayoutInfo.setLayoutCount = 1;
+	pipelineLayoutInfo.pSetLayouts = &descriptorSetLayout;
+	pipelineLayoutInfo.pushConstantRangeCount = 0;
+
+	if (vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS) {
+		throw std::runtime_error("Pipeline layout creation failed");
+	}
+
+	VkGraphicsPipelineCreateInfo pipelineInfo = {};
+	pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	pipelineInfo.stageCount = 2;
+	pipelineInfo.pStages = shaderStages;
+	pipelineInfo.pVertexInputState = &vertexInputInfo;
+	pipelineInfo.pInputAssemblyState = &inputAssembly;
+	pipelineInfo.pViewportState = &viewportState;
+	pipelineInfo.pRasterizationState = &rasterizer;
+	pipelineInfo.pMultisampleState = &multisampling;
+	pipelineInfo.pColorBlendState = &colorBlending;
+	pipelineInfo.layout = pipelineLayout;
+	pipelineInfo.renderPass = renderPass;
+	pipelineInfo.subpass = 0;
+	pipelineInfo.basePipelineHandle = VK_NULL_HANDLE;
+
+	if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline) != VK_SUCCESS) {
+		throw std::runtime_error("Graphics pipeline creation failed");
+	}
+
+	vkDestroyShaderModule(device, fragShaderModule, nullptr);
+	vkDestroyShaderModule(device, vertShaderModule, nullptr);
+	logger->debug("Graphics pipeline created");
+}
 // Links specific image views to the render pass attachments for each frame in the swapchain
 void VulkanContext::createFramebuffers()
 {
@@ -402,7 +656,96 @@ void VulkanContext::createFramebuffers()
 			throw std::runtime_error("Framebuffer creation failed");
 		}
 	}
+	logger->debug("Framebuffers created");
 }
+
+void VulkanContext::createUniformBuffers() {
+	VkBufferCreateInfo bufferInfo = {};
+	bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	bufferInfo.size = sizeof(glm::mat4) * 3; // Model, View, Proj
+	bufferInfo.usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+	bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+	if (vkCreateBuffer(device, &bufferInfo, nullptr, &uniformBuffer) != VK_SUCCESS) {
+		throw std::runtime_error("Uniform buffer creation failed");
+	}
+
+	VkMemoryRequirements memRequirements;
+	vkGetBufferMemoryRequirements(device, uniformBuffer, &memRequirements);
+
+	VkPhysicalDeviceMemoryProperties memProperties;
+	vkGetPhysicalDeviceMemoryProperties(physicalDevice, &memProperties);
+
+	uint32_t memoryTypeIndex = -1;
+	for (uint32_t i = 0; i < memProperties.memoryTypeCount; ++i) {
+		if ((memRequirements.memoryTypeBits & (1 << i)) && (memProperties.memoryTypes[i].propertyFlags & (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))) {
+			memoryTypeIndex = i;
+			break;
+		}
+	}
+	if (memoryTypeIndex == -1) {
+		throw std::runtime_error("Failed to find suitable memory type for uniform buffer");
+	}
+
+	VkMemoryAllocateInfo allocInfo = {};
+	allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+	allocInfo.allocationSize = memRequirements.size;
+	allocInfo.memoryTypeIndex = memoryTypeIndex;
+
+	if (vkAllocateMemory(device, &allocInfo, nullptr, &uniformBufferMemory) != VK_SUCCESS) {
+		throw std::runtime_error("Uniform buffer memory allocation failed");
+	}
+
+	vkBindBufferMemory(device, uniformBuffer, uniformBufferMemory, 0);
+	logger->debug("Uniform buffers created");
+}
+
+void VulkanContext::createDescriptorPool() {
+	VkDescriptorPoolSize poolSize = {};
+	poolSize.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	poolSize.descriptorCount = 1;
+
+	VkDescriptorPoolCreateInfo poolInfo = {};
+	poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	poolInfo.poolSizeCount = 1;
+	poolInfo.pPoolSizes = &poolSize;
+	poolInfo.maxSets = 1;
+
+	if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool) != VK_SUCCESS) {
+		throw std::runtime_error("Descriptor pool creation failed");
+	}
+	logger->debug("Descriptor pool created");
+}
+
+void VulkanContext::createDescriptorSets() {
+	VkDescriptorSetAllocateInfo allocInfo = {};
+	allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	allocInfo.descriptorPool = descriptorPool;
+	allocInfo.descriptorSetCount = 1;
+	allocInfo.pSetLayouts = &descriptorSetLayout;
+
+	if (vkAllocateDescriptorSets(device, &allocInfo, &descriptorSet) != VK_SUCCESS) {
+		throw std::runtime_error("Descriptor set allocation failed");
+	}
+
+	VkDescriptorBufferInfo bufferInfo = {};
+	bufferInfo.buffer = uniformBuffer;
+	bufferInfo.offset = 0;
+	bufferInfo.range = sizeof(glm::mat4) * 3;
+
+	VkWriteDescriptorSet descriptorWrite = {};
+	descriptorWrite.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	descriptorWrite.dstSet = descriptorSet;
+	descriptorWrite.dstBinding = 0;
+	descriptorWrite.dstArrayElement = 0;
+	descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+	descriptorWrite.descriptorCount = 1;
+	descriptorWrite.pBufferInfo = &bufferInfo;
+
+	vkUpdateDescriptorSets(device, 1, &descriptorWrite, 0, nullptr);
+	logger->debug("Descriptor sets created");
+}
+
 // Creates a pool for allocating command buffers on the graphics queue
 void VulkanContext::createCommandPool()
 {
@@ -416,8 +759,9 @@ void VulkanContext::createCommandPool()
 		logger->error("Failed to create command pool");
 		throw std::runtime_error("Command pool creation failed");
 	}
+	logger->debug("Command pool created");
 }
-// Allocates and records the commands for each frame (eg. begin/end render pass, draw calls)
+// Allocates command buffers (no pre-recording since we record them in drawFrame)
 void VulkanContext::createCommandBuffers()
 {
 	commandBuffers.resize(swapChainFrameBuffers.size());
@@ -432,38 +776,7 @@ void VulkanContext::createCommandBuffers()
 		logger->error("Failed to allocate command buffers");
 		throw std::runtime_error("Command buffer allocation failed");
 	}
-
-	for (size_t i = 0; i < commandBuffers.size(); i++)
-	{
-		VkCommandBufferBeginInfo beginInfo = {};
-		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-
-		if (vkBeginCommandBuffer(commandBuffers[i], &beginInfo) != VK_SUCCESS)
-		{
-			logger->error("Failed to begin recording command buffer {}", i);
-			throw std::runtime_error("Command buffer recording failed");
-		}
-
-		VkRenderPassBeginInfo renderPassInfo = {};
-		renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-		renderPassInfo.renderPass = renderPass;
-		renderPassInfo.framebuffer = swapChainFrameBuffers[i];
-		renderPassInfo.renderArea.offset = { 0, 0 };
-		renderPassInfo.renderArea.extent = swapChainExtent;
-
-		VkClearValue clearColor = { {{0.0f, 0.0f, 1.0f, 1.0f}} }; // Blue
-		renderPassInfo.clearValueCount = 1;
-		renderPassInfo.pClearValues = &clearColor;
-
-		vkCmdBeginRenderPass(commandBuffers[i], &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
-		vkCmdEndRenderPass(commandBuffers[i]);
-
-		if (vkEndCommandBuffer(commandBuffers[i]) != VK_SUCCESS)
-		{
-			logger->error("Failed to record command buffer {}", i);
-			throw std::runtime_error("Command buffer recording failed");
-		}
-	}
+	logger->info("Command buffers allocated");
 }
 // Creates synchronization objects(sempahores/fences) to coordinate GPU and CPU work
 void VulkanContext::createSyncObjects()
@@ -482,42 +795,104 @@ void VulkanContext::createSyncObjects()
 		logger->error("Failed to create synchronization objects for a frame");
 		throw std::runtime_error("Synchronization object creation failed");
 	}
+	logger->debug("Synchronization objects created");
 }
 // Executes the main rendering loop for a single frame: acquire, submit, present
-void VulkanContext::drawFrame()
-{
-	vkWaitForFences(device, 1, &inFlightFence, VK_TRUE, UINT64_MAX);
-	vkResetFences(device, 1, &inFlightFence);
+void VulkanContext::drawFrame(const glm::mat4& mvp) {
+	try {
+		vkWaitForFences(device, 1, &inFlightFence, VK_TRUE, UINT64_MAX);
+		vkResetFences(device, 1, &inFlightFence);
 
-	uint32_t imageIndex;
-	vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
+		uint32_t imageIndex;
+		VkResult result = vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageAvailableSemaphore, VK_NULL_HANDLE, &imageIndex);
+		if (result != VK_SUCCESS) {
+			logger->error("Failed to acquire swapchain image: {}", static_cast<int>(result));
+			throw std::runtime_error("Failed to acquire swapchain image");
+		}
 
-	VkSubmitInfo submitInfo = {};
-	submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-	VkSemaphore waitSemaphores[] = { imageAvailableSemaphore };
-	VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
-	submitInfo.waitSemaphoreCount = 1;
-	submitInfo.pWaitSemaphores = waitSemaphores;
-	submitInfo.pWaitDstStageMask = waitStages;
-	submitInfo.commandBufferCount = 1;
-	submitInfo.pCommandBuffers = &commandBuffers[imageIndex];
-	VkSemaphore signalSemaphores[] = { renderFinishedSemaphore };
-	submitInfo.signalSemaphoreCount = 1;
-	submitInfo.pSignalSemaphores = signalSemaphores;
+		// Update uniform buffer
+		void* data;
+		vkMapMemory(device, uniformBufferMemory, 0, sizeof(glm::mat4) * 3, 0, &data);
+		glm::mat4 model = glm::mat4(1.0f);
+		glm::mat4 view = glm::lookAt(glm::vec3(2.0f, 2.0f, 2.0f), glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+		glm::mat4 proj = glm::perspective(glm::radians(45.0f), swapChainExtent.width / (float)swapChainExtent.height, 0.1f, 10.0f);
+		proj[1][1] *= -1; // Flip Y for Vulkan
+		memcpy(data, &model, sizeof(glm::mat4));
+		memcpy((char*)data + sizeof(glm::mat4), &view, sizeof(glm::mat4));
+		memcpy((char*)data + 2 * sizeof(glm::mat4), &proj, sizeof(glm::mat4));
+		vkUnmapMemory(device, uniformBufferMemory);
 
-	if (vkQueueSubmit(graphicsQueue, 1, &submitInfo, inFlightFence) != VK_SUCCESS)
-	{
-		logger->error("Failed to submit draw command buffer");
-		throw std::runtime_error("Failed to submit draw command buffer");
+		// Record command buffer
+		vkResetCommandBuffer(commandBuffers[imageIndex], 0);
+		VkCommandBufferBeginInfo beginInfo = {};
+		beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+
+		if (vkBeginCommandBuffer(commandBuffers[imageIndex], &beginInfo) != VK_SUCCESS) {
+			logger->error("Failed to begin command buffer recording");
+			throw std::runtime_error("Command buffer recording failed");
+		}
+
+		VkRenderPassBeginInfo renderPassInfo = {};
+		renderPassInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+		renderPassInfo.renderPass = renderPass;
+		renderPassInfo.framebuffer = swapChainFrameBuffers[imageIndex];
+		renderPassInfo.renderArea.offset = { 0, 0 };
+		renderPassInfo.renderArea.extent = swapChainExtent;
+		VkClearValue clearColor = { {{0.0f, 0.0f, 0.1f, 1.0f}} }; // Dark blue background
+		renderPassInfo.clearValueCount = 1;
+		renderPassInfo.pClearValues = &clearColor;
+
+		vkCmdBeginRenderPass(commandBuffers[imageIndex], &renderPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+		vkCmdBindPipeline(commandBuffers[imageIndex], VK_PIPELINE_BIND_POINT_GRAPHICS, graphicsPipeline);
+		vkCmdBindDescriptorSets(commandBuffers[imageIndex], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
+		
+		// Use the Cube's bind method and draw with correct index count and type
+		if (cube) {
+			cube->bind(commandBuffers[imageIndex]);
+			vkCmdDrawIndexed(commandBuffers[imageIndex], cube->getIndexCount(), 1, 0, 0, 0);
+		}
+		
+		vkCmdEndRenderPass(commandBuffers[imageIndex]);
+
+		if (vkEndCommandBuffer(commandBuffers[imageIndex]) != VK_SUCCESS) {
+			logger->error("Failed to end command buffer recording");
+			throw std::runtime_error("Command buffer recording failed");
+		}
+
+		VkSubmitInfo submitInfo = {};
+		submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+		VkSemaphore waitSemaphores[] = { imageAvailableSemaphore };
+		VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
+		submitInfo.waitSemaphoreCount = 1;
+		submitInfo.pWaitSemaphores = waitSemaphores;
+		submitInfo.pWaitDstStageMask = waitStages;
+		submitInfo.commandBufferCount = 1;
+		submitInfo.pCommandBuffers = &commandBuffers[imageIndex];
+		VkSemaphore signalSemaphores[] = { renderFinishedSemaphore };
+		submitInfo.signalSemaphoreCount = 1;
+		submitInfo.pSignalSemaphores = signalSemaphores;
+
+		if (vkQueueSubmit(graphicsQueue, 1, &submitInfo, inFlightFence) != VK_SUCCESS) {
+			logger->error("Failed to submit draw command buffer");
+			throw std::runtime_error("Queue submission failed");
+		}
+
+		VkPresentInfoKHR presentInfo = {};
+		presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
+		presentInfo.waitSemaphoreCount = 1;
+		presentInfo.pWaitSemaphores = signalSemaphores;
+		presentInfo.swapchainCount = 1;
+		presentInfo.pSwapchains = &swapChain;
+		presentInfo.pImageIndices = &imageIndex;
+
+		result = vkQueuePresentKHR(presentQueue, &presentInfo);
+		if (result != VK_SUCCESS) {
+			logger->error("Failed to present frame: {}", static_cast<int>(result));
+			// Don't throw here, just log the error as this might be recoverable
+		}
 	}
-
-	VkPresentInfoKHR presentInfo = {};
-	presentInfo.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
-	presentInfo.waitSemaphoreCount = 1;
-	presentInfo.pWaitSemaphores = signalSemaphores;
-	presentInfo.swapchainCount = 1;
-	presentInfo.pSwapchains = &swapChain;
-	presentInfo.pImageIndices = &imageIndex;
-
-	vkQueuePresentKHR(presentQueue, &presentInfo);
+	catch (const std::exception& e) {
+		logger->error("Error in drawFrame: {}", e.what());
+		throw;
+	}
 }

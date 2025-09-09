@@ -34,8 +34,8 @@ add_executable(app
 	src/Window.cpp
 	src/VulkanContext.cpp
 	src/Application.cpp
+	src/Cube.cpp
 )
-
 
 # Define platform-specific macros
 target_compile_definitions(app PRIVATE VK_USE_PLATFORM_WIN32_KHR)
@@ -53,3 +53,56 @@ add_custom_command(TARGET app POST_BUILD
 	$<TARGET_FILE_DIR:app>
 	COMMENT "Copying gldw3.dll to output directory"
 )
+
+# Shader compilation
+if (Vulkan_GLSLC_EXECUTABLE)
+    set(GLSLC "${Vulkan_GLSLC_EXECUTABLE}")
+else()
+    find_program(GLSLC
+        NAMES glslc
+        HINTS
+            "$ENV{VULKAN_SDK}/Bin"
+            "$ENV{VULKAN_SDK}/Bin32"
+    )
+endif()
+
+if (NOT GLSLC)
+    message(FATAL_ERROR
+        "glslc not found.\n"
+        "Install the Vulkan SDK and/or ensure VULKAN_SDK is set.\n"
+        "Expected path example: C:/VulkanSDK/<version>/Bin/glslc.exe")
+endif()
+
+set(SHADER_SRC_DIR ${CMAKE_SOURCE_DIR}/shaders)
+set(SHADER_OUT_DIR ${CMAKE_BINARY_DIR}/shaders)
+file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
+
+# List your shader sources here
+set(SHADER_SOURCES
+    ${SHADER_SRC_DIR}/basic.vert
+    ${SHADER_SRC_DIR}/basic.frag
+)
+
+set(COMPILED_SHADERS)
+
+foreach(SHADER_FILE IN LISTS SHADER_SOURCES)
+    get_filename_component(SHADER_NAME ${SHADER_FILE} NAME)
+    set(OUT_FILE ${SHADER_OUT_DIR}/${SHADER_NAME}.spv)
+
+    add_custom_command(
+        OUTPUT  ${OUT_FILE}
+        COMMAND ${GLSLC} -o ${OUT_FILE} ${SHADER_FILE}
+        DEPENDS ${SHADER_FILE}
+        COMMENT "Compiling shader ${SHADER_NAME}"
+        VERBATIM
+    )
+
+    list(APPEND COMPILED_SHADERS ${OUT_FILE})
+endforeach()
+
+add_custom_target(Shaders ALL
+    DEPENDS ${COMPILED_SHADERS}
+    COMMENT "Ensuring all shaders are compiled"
+)
+
+add_dependencies(app Shaders)

@@ -1,6 +1,7 @@
 #pragma once
 #include "Window.h"
 #include "VulkanContext.h"
+#include "Cube.h"
 
 
 class Application
@@ -17,4 +18,5 @@ public:
 private:
 	Window* window;
 	VulkanContext* vulkanContext;
+	Cube* cube;
 };

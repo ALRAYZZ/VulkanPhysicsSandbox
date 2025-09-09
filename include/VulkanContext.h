@@ -3,12 +3,16 @@
 #include <vulkan/vulkan.h>
 #include <GLFW/glfw3.h>
 #include <vector>
+#include <glm/glm.hpp>
 #include <memory>
+#include <glm/gtc/matrix_transform.hpp>
 
 namespace spdlog
 {
 	class logger;
 }
+
+class Cube; 
 
 class VulkanContext
 {
@@ -33,7 +37,11 @@ public:
 	VkCommandPool getCommandPool() const { return commandPool; }
 	const std::vector<VkCommandBuffer>& getCommandBuffers() const { return commandBuffers; }
 
-	void drawFrame();
+	VkPipeline getGraphicsPipeline() const { return graphicsPipeline; }
+	VkPipelineLayout getPipelineLayout() const { return pipelineLayout; }
+	VkDescriptorSet getDescriptorSet() const { return descriptorSet; }
+
+	void drawFrame(const glm::mat4& mvp);
 
 private:
 	VkInstance instance;
@@ -50,12 +58,23 @@ private:
 	VkExtent2D swapChainExtent;
 	std::vector<VkImageView> swapChainImageViews;
 	VkRenderPass renderPass;
+
+	VkPipelineLayout pipelineLayout;
+	VkPipeline graphicsPipeline;
 	std::vector<VkFramebuffer> swapChainFrameBuffers;
 	VkCommandPool commandPool;
 	std::vector<VkCommandBuffer> commandBuffers;
 	VkSemaphore imageAvailableSemaphore;
 	VkSemaphore renderFinishedSemaphore;
 	VkFence inFlightFence;
+
+	VkBuffer uniformBuffer;
+	VkDeviceMemory uniformBufferMemory;
+	VkDescriptorSetLayout descriptorSetLayout;
+	VkDescriptorPool descriptorPool;
+	VkDescriptorSet descriptorSet;
+
+	std::unique_ptr<Cube> cube;
 
 	std::shared_ptr<spdlog::logger> logger;
 
@@ -66,8 +85,13 @@ private:
 	void createSwapChain(GLFWwindow* window);
 	void createImageViews();
 	void createRenderPass();
+	void createGraphicsPipeline();
 	void createFramebuffers();
 	void createCommandPool();
 	void createCommandBuffers();
 	void createSyncObjects();
+	void createUniformBuffers();
+	void createDescriptorSetLayout();
+	void createDescriptorPool();
+	void createDescriptorSets();
 };
